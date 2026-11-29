@@ -1,0 +1,101 @@
+# .github/workflows/quarry-test.yml
+# QuarryAI "Test plugin": builds the plugin in plugin/, starts a Paper server, lets the test bot run test-plan.json,
+# and reports the results back to QuarryAI. QuarryAI only ever writes plugin/ and test-plan.json, never this file.
+# The Minecraft EULA is accepted only when you accepted it inside QuarryAI (the "eula" input below).
+name: quarry-test
+run-name: quarry-test ${{ inputs.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:       { description: "QuarryAI run id", required: true }
+      callback_url: { description: "Where results are sent", required: true }
+      bot_ai_url:   { description: "Where the bot asks the AI to judge a step", required: true }
+      token:        { description: "Short-lived token for this run only", required: true }
+      mc_version:   { description: "Minecraft version", required: true }
+      java:         { description: "Java version for the server", required: true }
+      eula:         { description: "true only if you accepted the Minecraft EULA in QuarryAI", required: true }
+      max_seconds:  { description: "Longest the bot may run", required: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quarry-test
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      RUN_ID: ${{ inputs.run_id }}
+      CALLBACK_URL: ${{ inputs.callback_url }}
+      BOT_AI_URL: ${{ inputs.bot_ai_url }}
+      TOKEN: ${{ inputs.token }}
+      MC_VERSION: ${{ inputs.mc_version }}
+      JAVA_VERSION: ${{ inputs.java }}
+      EULA: ${{ inputs.eula }}
+      MAX_SECONDS: ${{ inputs.max_seconds }}
+    steps:
+      - name: Hide the token and check the inputs
+        run: |
+          echo "::add-mask::$TOKEN"
+          [[ "$RUN_ID" =~ ^[0-9a-f-]{36}$ ]] || { echo "bad run_id"; exit 1; }
+          [[ "$MC_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "bad mc_version"; exit 1; }
+          [[ "$JAVA_VERSION" =~ ^[0-9]+$ ]] || { echo "bad java"; exit 1; }
+          [[ "$MAX_SECONDS" =~ ^[0-9]+$ ]] || { echo "bad max_seconds"; exit 1; }
+          [[ "$CALLBACK_URL" == https://* && "$BOT_AI_URL" == https://* ]] || { echo "urls must be https"; exit 1; }
+          [ "$EULA" = "true" ] || { echo "The Minecraft EULA was not accepted in QuarryAI."; exit 1; }
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            ${{ inputs.java }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install the bot
+        working-directory: bot
+        run: npm install --no-audit --no-fund
+
+      - name: Tell QuarryAI the build started
+        run: node scripts/post.js phase building
+
+      - name: Build the plugin
+        id: build
+        working-directory: plugin
+        run: |
+          set -o pipefail
+          JAVA_HOME="$JAVA_HOME_25_X64" mvn -B package 2>&1 | sed 's#/home/runner/work/[^/]*/[^/]*/##g' | tee ../build.log
+
+      - name: Report a compile failure
+        if: failure() && steps.build.outcome == 'failure'
+        run: node scripts/post.js build_failed
+
+      - name: Tell QuarryAI the test started
+        run: node scripts/post.js phase testing
+
+      - name: Start the Paper server
+        id: server
+        continue-on-error: true
+        run: bash scripts/server.sh start
+
+      - name: Run the bot
+        if: steps.server.outcome == 'success'
+        continue-on-error: true
+        run: timeout "$((MAX_SECONDS + 30))" node bot/index.js
+
+      - name: Stop the server
+        if: always() && steps.build.outcome == 'success'
+        run: bash scripts/server.sh stop
+
+      - name: Send the report
+        if: always() && steps.build.outcome == 'success'
+        run: node scripts/post.js report
