@@ -1,0 +1,10 @@
+{
+  "name": "quarryai-test-bot",
+  "private": true,
+  "type": "module",
+  "description": "QuarryTestBot: joins the Paper test server and runs QuarryAI's test-plan.json",
+  "dependencies": {
+    "mineflayer": "latest",
+    "vec3": "latest"
+  }
+}
